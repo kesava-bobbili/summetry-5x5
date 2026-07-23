@@ -46,6 +46,8 @@
     val: number | null;
     isClue: boolean;
     userFormula?: string | null;
+    userVar?: string | null;
+    userOffset?: number;
   }
 
   interface GameSession {
@@ -58,13 +60,11 @@
     normalGrid?: Cell[][];
     variablesGrid?: Cell[][];
     variablesMode?: boolean;
-    boardId: string;
-    difficulty: string;
+    solveTime: number;
     magicSum: number;
-    solveTime: number; 
-    showAnswer: boolean;
-    solution: number[][] | null;
-    varValues?: Record<'x' | 'y' | 'z', number | null>;
+    difficulty: string;
+    boardId: string;
+    varValues?: { x: number | null, y: number | null, z: number | null };
   }
 
   interface Stats {
@@ -158,9 +158,9 @@
   let session = $state<GameSession | null>(null);
   let activeAnimation = $state<{ type: string; payload?: unknown } | null>(null);
   let mounted = $state(false);
-  let isOnline = $state(true);
 
-  let mode = $state<GameMode>(defaultMode);
+
+  let mode = $state<GameMode>(defaultMode as GameMode);
   let selectedCell = $state<{ r: number; c: number } | null>(null);
   let showHelp = $state(false);
   let showStats = $state(false);
@@ -428,9 +428,6 @@
     });
   }
 
-  async function requestSolution(boardId: string) {
-    return apiRequest(`/api/board/${boardId}/solution`);
-  }
 
   // ---------------------------------------------------------------------------
   // Lifecycle
@@ -519,8 +516,8 @@
     }
   }
 
-  function initSession(boardData: any) {
-    const puzzle = boardData.puzzle;
+  function initSession(data: any) {
+    const puzzle = data.puzzle;
     const sessionGrid: Cell[][] = [];
     for (let r = 0; r < 5; r++) {
       const row: Cell[] = [];
@@ -543,12 +540,10 @@
       status: 'typing',
       grid: sessionGrid,
       startPuzzle: puzzle,
-      boardId: boardData.board_id || String(seed),
-      difficulty: boardData.difficulty || 'Easy',
+      boardId: data.board_id,
+      difficulty: data.difficulty,
       magicSum: 34,
       solveTime: 0,
-      showAnswer: false,
-      solution: null,
       varValues: { x: null, y: null, z: null }
     };
 
@@ -608,25 +603,6 @@
     updateStats(true, session.solveTime);
   }
 
-  async function toggleShowAnswer() {
-    if (!session) return;
-    if (!session.showAnswer) {
-      if (!session.solution) {
-        try {
-          const data = await requestSolution(session.boardId);
-          session.solution = data.solution;
-        } catch (err) {
-          console.error(err);
-          showToast("Failed to load solution from server.");
-          return;
-        }
-      }
-      session.showAnswer = true;
-    } else {
-      session.showAnswer = false;
-    }
-    saveGameState();
-  }
 
   // ---------------------------------------------------------------------------
   // Persistence
@@ -1103,9 +1079,6 @@
       <div class="controls-panel">
         {#if session.status === 'typing'}
           <button class="primary-btn check-btn" onclick={submitGuess}>✅ Check Solution</button>
-          <button class="secondary-btn" onclick={toggleShowAnswer}>
-            {session.showAnswer ? '👁️ Hide Answer' : '👁️ Show Answer'}
-          </button>
         {/if}
 
         {#if mode === 'practice'}
@@ -1115,20 +1088,6 @@
         {/if}
       </div>
 
-      {#if session.showAnswer && session.solution}
-        <div class="solution-box">
-          <h3>💡 Solution Matrix:</h3>
-          <div class="solution-grid">
-            {#each session.solution as solRow}
-              <div class="solution-row">
-                {#each solRow as num}
-                  <span class="solution-cell">{num}</span>
-                {/each}
-              </div>
-            {/each}
-          </div>
-        </div>
-      {/if}
 
       {#if session.status === 'won'}
         <ShareSummary 
@@ -1159,10 +1118,10 @@
     {/if}
 
     {#if showHelp}
-      <HelpModal onclick={() => showHelp = false} on:close={() => showHelp = false} />
+      <HelpModal on:close={() => showHelp = false} />
     {/if}
     {#if showStats}
-      <StatsModal onclick={() => showStats = false} on:close={() => showStats = false} />
+      <StatsModal on:close={() => showStats = false} />
     {/if}
 
     {#if toastMessage}

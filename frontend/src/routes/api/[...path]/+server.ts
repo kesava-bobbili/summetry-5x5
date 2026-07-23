@@ -1,8 +1,10 @@
 import { error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { env } from '$env/dynamic/private';
 
 export const fallback: RequestHandler = async ({ request, params, fetch }) => {
-  const backendUrl = `http://127.0.0.1:8000/api/${params.path}`;
+  const backendBase = env.BACKEND_URL || 'http://127.0.0.1:8000';
+  const backendUrl = `${backendBase}/api/${params.path}`;
   
   const headers = new Headers();
   request.headers.forEach((value, key) => {

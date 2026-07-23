@@ -55,5 +55,34 @@ class TestSummetryBackend(unittest.TestCase):
 
 
 
+    def test_solution_endpoint_removed(self):
+        # We removed the solution endpoint for anti-cheat purposes
+        # Let's get a real board ID first
+        resp = self.client.get("/api/board/random")
+        board_id = resp.json()["board_id"]
+        
+        response = self.client.get(f"/api/board/{board_id}/solution")
+        self.assertEqual(response.status_code, 404)
+
+    def test_solver_endpoint(self):
+        puzzle = [
+            [None, 1, None, 2, 3],
+            [1, None, 4, None, 5],
+            [None, 2, 5, 1, None],
+            [7, 1, None, 1, None],
+            [None, None, 1, None, None]
+        ]
+        response = self.client.post("/api/solver/solve", json={"puzzle": puzzle})
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIn("solutions_count", data)
+        self.assertIn("human_difficulty", data)
+
+    def test_security_headers(self):
+        response = self.client.get("/api/board/random")
+        self.assertEqual(response.headers.get("X-Frame-Options"), "DENY")
+        self.assertEqual(response.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertIn("Strict-Transport-Security", response.headers)
+
 if __name__ == "__main__":
     unittest.main()

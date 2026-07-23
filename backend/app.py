@@ -11,10 +11,21 @@ from typing import List, Optional
 from collections import defaultdict
 from ortools.sat.python import cp_model
 
-app = FastAPI(title="Summetry Game API", description="Secure Backend API for Summetry Puzzle Verification and Diagnostics")
+import logging
+logger = logging.getLogger("uvicorn.error")
+
+is_production = os.environ.get("ENVIRONMENT") == "production"
+app = FastAPI(
+    title="Summetry Game API", 
+    description="Secure Backend API for Summetry Puzzle Verification and Diagnostics",
+    docs_url=None if is_production else "/docs",
+    redoc_url=None if is_production else "/redoc"
+)
 
 # Configure CORS origins based on environment variable (secure defaults)
-allowed_origins = os.environ.get("FRONTEND_URL", "*").split(",")
+allowed_origins_env = os.environ.get("FRONTEND_URL")
+allowed_origins = allowed_origins_env.split(",") if allowed_origins_env else ["http://localhost:5173", "http://127.0.0.1:5173"]
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
@@ -22,6 +33,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; connect-src 'self' *"
+    return response
 
 # Custom IP-based Rate Limiting Middleware (60 requests per minute)
 RATE_LIMIT_WINDOW = 60  # seconds
@@ -273,14 +293,6 @@ def get_board_by_id(board_id: str):
         "variables": get_variables_for_board(board["puzzle"], board["solution"])
     }
 
-@app.get("/api/board/{board_id}/solution")
-def get_solution_by_id(board_id: str):
-    board = boards_by_id.get(board_id) or boards_300_by_id.get(board_id)
-    if not board:
-        raise HTTPException(status_code=404, detail="Board ID not found")
-    return {
-        "solution": board["solution"]
-    }
 
 @app.post("/api/board/check")
 def check_solution(req: CheckRequest):
@@ -347,7 +359,8 @@ def run_solver(req: SolveRequest):
         magic_sum = sum(sols[0][0])
         try:
             human_diff = calculate_difficulty_human(puzzle, sols[0], magic_sum)
-        except Exception:
+        except Exception as e:
+            logger.error(f"Error calculating human difficulty: {e}", exc_info=True)
             human_diff = "EASY"
 
     return {
