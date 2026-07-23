@@ -46,30 +46,36 @@ cp .env.example .env
 # Edit .env if needed — defaults work for local development
 ```
 
-### Step 3 — Run the FastAPI Backend
+### Step 3 — 1-Click Start (Recommended)
+
+Run the included start script to automatically configure the virtual environment, install all dependencies, and boot both servers concurrently:
 
 ```bash
-# Install Python dependencies
-pip install -r requirements.txt
+./start.sh
+```
 
-# Start the backend on port 8000
+> The game will open automatically at **http://localhost:5173**.
+> Backend interactive docs are available at **http://127.0.0.1:8000/docs**.
+
+---
+
+### Alternative: Manual Start
+
+If you prefer to run the servers separately:
+
+**1. Backend (Terminal 1)**
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 cd backend
 uvicorn app:app --reload --port 8000
 ```
 
-> Interactive API docs will be available at: **http://127.0.0.1:8000/docs**
-
-### Step 4 — Run the SvelteKit Frontend
-
-Open a **new terminal** in the project root:
-
+**2. Frontend (Terminal 2)**
 ```bash
 cd frontend
-
-# Install Node dependencies
 npm install
-
-# Start the dev server on port 5173
 npm run dev -- --open
 ```
 
