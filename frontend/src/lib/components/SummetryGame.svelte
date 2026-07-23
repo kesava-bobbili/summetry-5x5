@@ -45,8 +45,7 @@
   interface Cell {
     val: number | null;
     isClue: boolean;
-    userVar?: 'x' | 'y' | 'z' | null;
-    userOffset?: number;
+    userFormula?: string | null;
   }
 
   interface GameSession {
@@ -55,6 +54,10 @@
     sessionToken: string;
     status: GameStatus;
     grid: Cell[][];
+    startPuzzle: (number | null)[][];
+    normalGrid?: Cell[][];
+    variablesGrid?: Cell[][];
+    variablesMode?: boolean;
     boardId: string;
     difficulty: string;
     magicSum: number;
@@ -102,7 +105,7 @@
   };
 
   function todayKey() {
-    return DAILY_STATE_KEY(new Date().toDateString());
+    return DAILY_STATE_KEY(currentDailyDate.toDateString());
   }
 
   // ---------------------------------------------------------------------------
@@ -163,6 +166,71 @@
   let showStats = $state(false);
   let timerInterval: any = null;
   let variablesMode = $state(false);
+  let currentDailyDate = $state(new Date());
+
+  let formulaInput = $state("");
+  let formulaError = $state("");
+  let formulaStatus = $state("");
+  let isLoadingBoard = $state(false);
+  let boardLoadError = $state<string | null>(null);
+  // Toast Notifications
+  let toastMessage = $state<string | null>(null);
+  let toastTimeout: any = null;
+
+  function showToast(msg: string) {
+    toastMessage = msg;
+    if (toastTimeout) clearTimeout(toastTimeout);
+    toastTimeout = setTimeout(() => {
+      toastMessage = null;
+    }, 4000);
+  }
+  interface EvalResult {
+    valid: boolean;
+    reason?: string;
+    resolved?: boolean;
+    value?: number | null;
+  }
+
+  function evaluateFormula(formulaStr: string, varValues: Record<'x' | 'y' | 'z', number | null>): EvalResult {
+    const clean = formulaStr.replace(/\s+/g, '').toLowerCase();
+    if (!/^[xyz0-9+\-]+$/.test(clean)) {
+      return { valid: false, reason: "Only x, y, z, numbers, +, and - are allowed." };
+    }
+    const varsInFormula: ('x'|'y'|'z')[] = [];
+    if (clean.includes('x')) varsInFormula.push('x');
+    if (clean.includes('y')) varsInFormula.push('y');
+    if (clean.includes('z')) varsInFormula.push('z');
+    let hasUnresolved = false;
+    let substituted = clean;
+    for (const v of varsInFormula) {
+      const val = varValues[v];
+      if (val === null || val === undefined) {
+        hasUnresolved = true;
+      } else {
+        substituted = substituted.replace(new RegExp(v, 'g'), val.toString());
+      }
+    }
+    const dummySub = clean.replace(/x/g, '1').replace(/y/g, '1').replace(/z/g, '1');
+    let isValidSyntax = false;
+    try {
+      const testVal = Function('"use strict"; return (' + dummySub + ')')();
+      isValidSyntax = typeof testVal === 'number' && !isNaN(testVal);
+    } catch (e) {
+      isValidSyntax = false;
+    }
+    if (!isValidSyntax) {
+      return { valid: false, reason: "Invalid mathematical expression syntax." };
+    }
+    if (hasUnresolved) {
+      return { valid: true, resolved: false, value: null };
+    }
+    try {
+      const resolvedVal = Function('"use strict"; return (' + substituted + ')')();
+      return { valid: true, resolved: true, value: resolvedVal };
+    } catch (e) {
+      return { valid: false, reason: "Error evaluating expression." };
+    }
+  }
 
   // ---------------------------------------------------------------------------
   // Derived Helpers
@@ -174,21 +242,12 @@
     if (!session) return cellVal !== null ? String(cellVal) : '';
     const cell = session.grid[r][c];
     
-    if (variablesMode && cell.userVar) {
-      const varVal = session.varValues?.[cell.userVar];
-      if (varVal !== undefined && varVal !== null) {
-        // Variable has a numeric value assigned!
-        const resolvedVal = varVal + (cell.userOffset || 0);
-        return String(resolvedVal);
+    if (variablesMode && cell.userFormula) {
+      const res = evaluateFormula(cell.userFormula, session.varValues || { x: null, y: null, z: null });
+      if (res.valid && res.resolved && res.value !== null && res.value !== undefined) {
+        return String(res.value);
       } else {
-        // Variable is NOT resolved yet, show the algebraic label (e.g., x, x+3)
-        const offset = cell.userOffset || 0;
-        if (offset === 0) {
-          return cell.userVar;
-        }
-        const sign = offset >= 0 ? '+' : '-';
-        const absOffset = Math.abs(offset);
-        return `${cell.userVar}${sign}${absOffset}`;
+        return cell.userFormula;
       }
     }
     
@@ -198,36 +257,142 @@
     return session?.status === 'typing';
   }
 
-  function getRowSum(rIdx: number): { sum: number; complete: boolean } {
-    if (!session) return { sum: 0, complete: false };
-    const rowVals = session.grid[rIdx].map(c => c.val);
-    const complete = rowVals.every(v => v !== null);
-    const sum = rowVals.reduce((a, b) => (a || 0) + (b || 0), 0) || 0;
-    return { sum, complete };
+  function parseFormulaTerms(formulaStr: string) {
+    const clean = formulaStr.replace(/\s+/g, '').toLowerCase();
+    
+    let xCoeff = 0;
+    let yCoeff = 0;
+    let zCoeff = 0;
+    let constant = 0;
+    
+    let formatted = clean;
+    if (!formatted.startsWith('+') && !formatted.startsWith('-')) {
+      formatted = '+' + formatted;
+    }
+    
+    const matches = formatted.matchAll(/([+-])(\d+|[xyz])/g);
+    for (const match of matches) {
+      const sign = match[1] === '-' ? -1 : 1;
+      const val = match[2];
+      if (val === 'x') {
+        xCoeff += sign;
+      } else if (val === 'y') {
+        yCoeff += sign;
+      } else if (val === 'z') {
+        zCoeff += sign;
+      } else {
+        constant += sign * parseInt(val);
+      }
+    }
+    
+    return { xCoeff, yCoeff, zCoeff, constant };
   }
 
-  function getColSum(cIdx: number): { sum: number; complete: boolean } {
-    if (!session) return { sum: 0, complete: false };
-    const colVals = [0, 1, 2, 3, 4].map(r => session!.grid[r][cIdx].val);
-    const complete = colVals.every(v => v !== null);
-    const sum = colVals.reduce((a, b) => (a || 0) + (b || 0), 0) || 0;
-    return { sum, complete };
+  function getLineSumDetails(cells: Cell[]) {
+    let constantSum = 0;
+    let totalXCoeff = 0;
+    let totalYCoeff = 0;
+    let totalZCoeff = 0;
+    let hasUnresolved = false;
+    let allCellsFilled = true;
+    
+    const varValues = session?.varValues || { x: null, y: null, z: null };
+
+    for (const cell of cells) {
+      if (cell.val === null && !cell.userFormula) {
+        allCellsFilled = false;
+      }
+      
+      if (cell.userFormula && variablesMode) {
+        const res = evaluateFormula(cell.userFormula, varValues);
+        if (res.valid && res.resolved && res.value !== null && res.value !== undefined) {
+          constantSum += res.value;
+        } else {
+          hasUnresolved = true;
+          const parsed = parseFormulaTerms(cell.userFormula);
+          totalXCoeff += parsed.xCoeff;
+          totalYCoeff += parsed.yCoeff;
+          totalZCoeff += parsed.zCoeff;
+          constantSum += parsed.constant;
+        }
+      } else if (cell.val !== null) {
+        constantSum += cell.val;
+      }
+    }
+
+    if (!hasUnresolved) {
+      return { parts: [{ type: 'digit', text: String(constantSum) }], complete: allCellsFilled, sum: constantSum };
+    }
+
+    interface LineSumPart {
+      type: 'digit' | 'var' | 'op';
+      text: string;
+    }
+    const parts: LineSumPart[] = [];
+    
+    if (constantSum !== 0 || (totalXCoeff === 0 && totalYCoeff === 0 && totalZCoeff === 0)) {
+      parts.push({ type: 'digit', text: String(constantSum) });
+    }
+
+    const addVarTerm = (coeff: number, name: string) => {
+      if (coeff === 0) return;
+      const sign = coeff > 0 ? '+' : '-';
+      if (parts.length > 0) {
+        parts.push({ type: 'op', text: ` ${sign} ` });
+      } else if (sign === '-') {
+        parts.push({ type: 'op', text: '-' });
+      }
+      
+      const absCoeff = Math.abs(coeff);
+      const coeffText = absCoeff === 1 ? '' : String(absCoeff);
+      parts.push({ type: 'var', text: `${coeffText}${name}` });
+    };
+
+    addVarTerm(totalXCoeff, 'x');
+    addVarTerm(totalYCoeff, 'y');
+    addVarTerm(totalZCoeff, 'z');
+
+    return { parts, complete: false, sum: 0 };
   }
 
-  function getDiag1Sum(): { sum: number; complete: boolean } {
-    if (!session) return { sum: 0, complete: false };
-    const dVals = [0, 1, 2, 3, 4].map(i => session!.grid[i][i].val);
-    const complete = dVals.every(v => v !== null);
-    const sum = dVals.reduce((a, b) => (a || 0) + (b || 0), 0) || 0;
-    return { sum, complete };
+  function getRowSumDetails(rIdx: number) {
+    if (!session) return { parts: [], match: false };
+    const cells = session.grid[rIdx];
+    const details = getLineSumDetails(cells);
+    return {
+      parts: details.parts,
+      match: details.complete && details.sum === session.magicSum
+    };
   }
 
-  function getDiag2Sum(): { sum: number; complete: boolean } {
-    if (!session) return { sum: 0, complete: false };
-    const dVals = [0, 1, 2, 3, 4].map(i => session!.grid[i][4 - i].val);
-    const complete = dVals.every(v => v !== null);
-    const sum = dVals.reduce((a, b) => (a || 0) + (b || 0), 0) || 0;
-    return { sum, complete };
+  function getColSumDetails(cIdx: number) {
+    if (!session) return { parts: [], match: false };
+    const cells = [0, 1, 2, 3, 4].map(r => session!.grid[r][cIdx]);
+    const details = getLineSumDetails(cells);
+    return {
+      parts: details.parts,
+      match: details.complete && details.sum === session.magicSum
+    };
+  }
+
+  function getDiag1SumDetails() {
+    if (!session) return { parts: [], match: false };
+    const cells = [0, 1, 2, 3, 4].map(i => session!.grid[i][i]);
+    const details = getLineSumDetails(cells);
+    return {
+      parts: details.parts,
+      match: details.complete && details.sum === session.magicSum
+    };
+  }
+
+  function getDiag2SumDetails() {
+    if (!session) return { parts: [], match: false };
+    const cells = [0, 1, 2, 3, 4].map(i => session!.grid[i][4 - i]);
+    const details = getLineSumDetails(cells);
+    return {
+      parts: details.parts,
+      match: details.complete && details.sum === session.magicSum
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -245,8 +410,14 @@
   }
 
   async function requestStartGame(selectedMode: GameMode) {
-    const url = selectedMode === 'daily' ? '/api/board/daily' : '/api/board/random';
-    return apiRequest(url);
+    if (selectedMode === 'daily') {
+      const y = currentDailyDate.getFullYear();
+      const m = currentDailyDate.getMonth() + 1;
+      const d = currentDailyDate.getDate();
+      return apiRequest(`/api/board/date/${y}/${m}/${d}`);
+    } else {
+      return apiRequest('/api/board/random');
+    }
   }
 
   async function requestSubmitGuess(boardId: string, gridValues: (number | null)[][]) {
@@ -290,6 +461,27 @@
     restoreGameState();
   }
 
+  function goToPreviousDay() {
+    if (timerInterval) clearInterval(timerInterval);
+    const prev = new Date(currentDailyDate);
+    prev.setDate(prev.getDate() - 1);
+    currentDailyDate = prev;
+    restoreGameState();
+  }
+
+  function goToNextDay() {
+    const today = new Date();
+    if (currentDailyDate.toDateString() === today.toDateString()) return;
+    
+    if (timerInterval) clearInterval(timerInterval);
+    const next = new Date(currentDailyDate);
+    next.setDate(next.getDate() + 1);
+    currentDailyDate = next;
+    restoreGameState();
+  }
+
+
+
   function resetState() {
     session = null;
     selectedCell = null;
@@ -314,11 +506,16 @@
   // ---------------------------------------------------------------------------
   async function startGame(selectedMode: GameMode) {
     resetState();
+    isLoadingBoard = true;
+    boardLoadError = null;
     try {
       const boardData = await requestStartGame(selectedMode);
       initSession(boardData);
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      boardLoadError = "Unable to connect to board server. Please tap retry below.";
+    } finally {
+      isLoadingBoard = false;
     }
   }
 
@@ -345,6 +542,7 @@
       sessionToken: Math.random().toString(36).substring(2),
       status: 'typing',
       grid: sessionGrid,
+      startPuzzle: puzzle,
       boardId: boardData.board_id || String(seed),
       difficulty: boardData.difficulty || 'Easy',
       magicSum: 34,
@@ -367,7 +565,7 @@
   async function submitGuess() {
     if (!session) return;
     if (!ensureSessionIntegrity()) {
-      alert("Session integrity check failed. Restarting game.");
+      showToast("Session integrity check failed. Restarting game.");
       startGame(mode);
       return;
     }
@@ -380,7 +578,7 @@
     }
 
     if (!allFilled) {
-      alert("⚠️ Some cells are still empty!");
+      showToast("⚠️ Some cells are still empty!");
       return;
     }
 
@@ -392,12 +590,12 @@
         handleWin(data.magic_sum);
       } else {
         session.status = 'typing';
-        alert("❌ Check failed: " + (data.message || "Line sums mismatch. Try again!"));
+        showToast("❌ Check failed: " + (data.message || "Line sums mismatch. Try again!"));
       }
     } catch (err) {
       session.status = 'typing';
       console.error(err);
-      alert("⚠️ Server error verifying solution.");
+      showToast("⚠️ Server error verifying solution.");
     }
   }
 
@@ -419,7 +617,7 @@
           session.solution = data.solution;
         } catch (err) {
           console.error(err);
-          alert("Failed to load solution from server.");
+          showToast("Failed to load solution from server.");
           return;
         }
       }
@@ -438,6 +636,7 @@
   // ---------------------------------------------------------------------------
   function saveGameState() {
     if (!session) return;
+    session.variablesMode = variablesMode;
     const key = mode === 'daily' ? todayKey() : PRACTICE_STATE_KEY;
     storage.set(key, JSON.stringify(session));
   }
@@ -459,14 +658,28 @@
       
       // Auto-migrate old saves to support user variables:
       if (session) {
+        variablesMode = session.variablesMode || false;
+        
         if (!session.varValues) {
           session.varValues = { x: null, y: null, z: null };
         }
+        if (!session.startPuzzle) {
+          session.startPuzzle = session.grid.map(row => row.map(cell => cell.isClue ? cell.val : null));
+        }
         for (let r = 0; r < 5; r++) {
           for (let c = 0; c < 5; c++) {
-            const cell = session.grid[r][c];
-            if (cell.userVar === undefined) cell.userVar = null;
-            if (cell.userOffset === undefined) cell.userOffset = 0;
+            const cell = session.grid[r][c] as any;
+            if (cell.userFormula === undefined) {
+              if (cell.userVar) {
+                const sign = (cell.userOffset || 0) >= 0 ? '+' : '-';
+                const absO = Math.abs(cell.userOffset || 0);
+                cell.userFormula = cell.userOffset === 0 ? cell.userVar : `${cell.userVar}${sign}${absO}`;
+              } else {
+                cell.userFormula = null;
+              }
+            }
+            delete cell.userVar;
+            delete cell.userOffset;
           }
         }
       }
@@ -489,6 +702,60 @@
     return session?.seed === session?.startSeed;
   }
 
+  function createInitialCluesGrid(): Cell[][] {
+    if (!session || !session.startPuzzle) return [];
+    const initialGrid: Cell[][] = [];
+    for (let r = 0; r < 5; r++) {
+      const row: Cell[] = [];
+      for (let c = 0; c < 5; c++) {
+        const val = session.startPuzzle[r][c];
+        row.push({
+          val: val,
+          isClue: val !== null,
+          userFormula: null
+        });
+      }
+      initialGrid.push(row);
+    }
+    return initialGrid;
+  }
+
+  function toggleVariablesMode(event: Event) {
+    if (!session) return;
+    const target = event.target as HTMLInputElement;
+    const newValue = target.checked;
+    
+    const gridCopy = JSON.parse(JSON.stringify(session.grid));
+    
+    if (variablesMode) {
+      session.variablesGrid = gridCopy;
+    } else {
+      session.normalGrid = gridCopy;
+    }
+    
+    variablesMode = newValue;
+    selectedCell = null;
+    formulaInput = "";
+    formulaError = "";
+    formulaStatus = "";
+    
+    if (variablesMode) {
+      if (session.variablesGrid) {
+        session.grid = session.variablesGrid;
+      } else {
+        session.grid = createInitialCluesGrid();
+      }
+    } else {
+      if (session.normalGrid) {
+        session.grid = session.normalGrid;
+      } else {
+        session.grid = createInitialCluesGrid();
+      }
+    }
+    
+    saveGameState();
+  }
+
   // ---------------------------------------------------------------------------
   // Input
   // Purpose: Handle virtual and physical player input.
@@ -498,52 +765,22 @@
   function handleKey(key: string) {
     if (!session || !inputAllowed() || !selectedCell) return;
     const { r, c } = selectedCell;
-    if (session.grid[r][c].isClue) return;
+    const cell = session.grid[r][c];
+    if (cell.isClue) return;
 
-    const val = parseInt(key);
-    if (val >= 1 && val <= 9) {
-      if (variablesMode && cell.userVar) {
-        const cellOffset = cell.userOffset || 0;
-        const varName = cell.userVar;
-        const varVal = val - cellOffset;
-        
-        if (!session.varValues) {
-          session.varValues = { x: null, y: null, z: null };
-        }
-        
-        // Validate all other cells using this variable
-        for (let ri = 0; ri < 5; ri++) {
-          for (let ci = 0; ci < 5; ci++) {
-            const other = session.grid[ri][ci];
-            if (other.userVar === varName) {
-              const linkedVal = varVal + (other.userOffset || 0);
-              if (linkedVal < 1 || linkedVal > 9) {
-                const sign = (other.userOffset || 0) >= 0 ? '+' : '-';
-                const absO = Math.abs(other.userOffset || 0);
-                const label = other.userOffset === 0 ? varName : `${varName}${sign}${absO}`;
-                alert(`⚠️ Invalid: Setting this cell to ${val} forces cell (${ri+1}, ${ci+1}) [${label}] to ${linkedVal}, out of bounds [1-9]!`);
-                return;
-              }
-            }
-          }
-        }
-        
-        // Apply values to all matching variable cells
-        session.varValues[varName] = varVal;
-        for (let ri = 0; ri < 5; ri++) {
-          for (let ci = 0; ci < 5; ci++) {
-            const other = session.grid[ri][ci];
-            if (other.userVar === varName) {
-              other.val = varVal + (other.userOffset || 0);
-            }
-          }
-        }
-        saveGameState();
-        return;
+    if (variablesMode) {
+      const lowerKey = key.toLowerCase();
+      if (/^[1-9xyz+\-]$/.test(lowerKey)) {
+        const currentFormula = cell.userFormula || "";
+        const newFormula = currentFormula + lowerKey;
+        validateAndApplyFormula(newFormula);
       }
-
-      cell.val = val;
-      saveGameState();
+    } else {
+      const val = parseInt(key);
+      if (val >= 1 && val <= 9) {
+        cell.val = val;
+        saveGameState();
+      }
     }
   }
 
@@ -553,83 +790,79 @@
     const cell = session.grid[r][c];
     if (cell.isClue) return;
 
-    if (variablesMode && cell.userVar) {
-      const varName = cell.userVar;
-      if (session.varValues) {
-        session.varValues[varName] = null;
-      }
-      for (let ri = 0; ri < 5; ri++) {
-        for (let ci = 0; ci < 5; ci++) {
-          const other = session.grid[ri][ci];
-          if (other.userVar === varName) {
-            other.val = null;
-          }
-        }
-      }
-      saveGameState();
-      return;
+    if (variablesMode) {
+      cell.userFormula = null;
+      formulaInput = "";
+      formulaError = "";
+      formulaStatus = "";
     }
-
     cell.val = null;
     saveGameState();
   }
 
-  function assignCellVariable(vName: 'x' | 'y' | 'z') {
+  function validateAndApplyFormula(val: string) {
     if (!session || !selectedCell) return;
     const { r, c } = selectedCell;
-    if (session.grid[r][c].isClue) return;
+    const clean = val.trim();
     
-    session.grid[r][c].userVar = vName;
-    session.grid[r][c].userOffset = 0;
+    formulaInput = clean;
     
-    if (!session.varValues) {
-      session.varValues = { x: null, y: null, z: null };
-    }
-    
-    // If the variable already has a value, sync it!
-    const varVal = session.varValues[vName];
-    if (varVal !== null) {
-      session.grid[r][c].val = varVal;
-    } else {
+    if (clean === "") {
+      session.grid[r][c].userFormula = null;
       session.grid[r][c].val = null;
+      formulaError = "";
+      formulaStatus = "Formula cleared.";
+      saveGameState();
+      return;
     }
     
-    saveGameState();
-  }
-
-  function clearCellVariable() {
-    if (!session || !selectedCell) return;
-    const { r, c } = selectedCell;
-    if (session.grid[r][c].isClue) return;
-    
-    session.grid[r][c].userVar = null;
-    session.grid[r][c].userOffset = 0;
-    session.grid[r][c].val = null;
-    
-    saveGameState();
-  }
-
-  function assignCellOffset(offsetVal: number) {
-    if (!session || !selectedCell) return;
-    const { r, c } = selectedCell;
-    const cell = session.grid[r][c];
-    if (cell.isClue || !cell.userVar) return;
-    
-    cell.userOffset = offsetVal;
-    
-    if (!session.varValues) {
-      session.varValues = { x: null, y: null, z: null };
+    if (!/^[xyz0-9+\-\s]+$/i.test(clean)) {
+      formulaError = "Only x, y, z, numbers, +, and - are allowed.";
+      formulaStatus = "";
+      return;
     }
     
-    // If the variable has a value, sync it!
-    const varVal = session.varValues[cell.userVar];
-    if (varVal !== null) {
-      cell.val = varVal + offsetVal;
+    session.grid[r][c].userFormula = clean;
+    
+    const res = evaluateFormula(clean, session.varValues || { x: null, y: null, z: null });
+    if (!res.valid) {
+      formulaError = res.reason || "Invalid syntax.";
+      formulaStatus = "";
+      session.grid[r][c].val = null;
     } else {
-      cell.val = null;
+      formulaError = "";
+      if (res.resolved && res.value !== null && res.value !== undefined) {
+        if (res.value < 1 || res.value > 9) {
+          formulaError = `Out of bounds [1-9]: resolves to ${res.value}`;
+          session.grid[r][c].val = null;
+        } else {
+          session.grid[r][c].val = res.value;
+          formulaStatus = `Resolves to ${res.value}`;
+        }
+      } else {
+        session.grid[r][c].val = null;
+        formulaStatus = "Valid formula (unresolved).";
+      }
     }
-    
     saveGameState();
+  }
+
+  function recalculateGridValues() {
+    if (!session) return;
+    const varVals = session.varValues || { x: null, y: null, z: null };
+    for (let r = 0; r < 5; r++) {
+      for (let c = 0; c < 5; c++) {
+        const cell = session.grid[r][c];
+        if (cell.userFormula) {
+          const res = evaluateFormula(cell.userFormula, varVals);
+          if (res.valid && res.resolved && res.value !== null && res.value !== undefined) {
+            cell.val = res.value;
+          } else {
+            cell.val = null;
+          }
+        }
+      }
+    }
   }
 
   function setVariableValue(vName: 'x' | 'y' | 'z', valueStr: string) {
@@ -640,55 +873,41 @@
     
     if (valueStr === "") {
       session.varValues[vName] = null;
-      // Clear all cells that are bound to this variable
-      for (let r = 0; r < 5; r++) {
-        for (let c = 0; c < 5; c++) {
-          const cell = session.grid[r][c];
-          if (cell.userVar === vName) {
-            cell.val = null;
-          }
-        }
-      }
+      recalculateGridValues();
       saveGameState();
       return;
     }
     
     const val = parseInt(valueStr);
     
-    // Validate all cells containing this variable stay in bounds [1, 9]
+    const tempVarValues = { ...session.varValues, [vName]: val };
     for (let r = 0; r < 5; r++) {
       for (let c = 0; c < 5; c++) {
         const cell = session.grid[r][c];
-        if (cell.userVar === vName) {
-          const linkedVal = val + (cell.userOffset || 0);
-          if (linkedVal < 1 || linkedVal > 9) {
-            const sign = (cell.userOffset || 0) >= 0 ? '+' : '-';
-            const absO = Math.abs(cell.userOffset || 0);
-            const label = cell.userOffset === 0 ? vName : `${vName}${sign}${absO}`;
-            alert(`⚠️ Invalid: Setting ${vName}=${val} forces cell (${r+1}, ${c+1}) [${label}] to {linkedVal}, out of bounds [1-9]!`);
-            return;
+        if (cell.userFormula) {
+          const res = evaluateFormula(cell.userFormula, tempVarValues);
+          if (res.valid && res.resolved && res.value !== null && res.value !== undefined) {
+            if (res.value < 1 || res.value > 9) {
+              showToast(`⚠️ Invalid: Setting ${vName.toUpperCase()}=${val} forces cell (${r+1}, ${c+1}) [${cell.userFormula}] to ${res.value}, out of bounds [1-9]!`);
+              return;
+            }
           }
         }
       }
     }
     
-    // Apply the values
     session.varValues[vName] = val;
-    for (let r = 0; r < 5; r++) {
-      for (let c = 0; c < 5; c++) {
-        const cell = session.grid[r][c];
-        if (cell.userVar === vName) {
-          cell.val = val + (cell.userOffset || 0);
-        }
-      }
-    }
+    recalculateGridValues();
     saveGameState();
   }
 
   function handlePhysicalKey(event: KeyboardEvent) {
     if (!session || !inputAllowed()) return;
     
-    if (event.key >= '1' && event.key <= '9') {
+    const key = event.key.toLowerCase();
+    if (variablesMode && /^[1-9xyz+\-]$/.test(key)) {
+      handleKey(key);
+    } else if (!variablesMode && event.key >= '1' && event.key <= '9') {
       handleKey(event.key);
     } else if (event.key === 'Backspace' || event.key === 'Delete') {
       backspace();
@@ -739,6 +958,13 @@
 
     {#if session}
       <div class="puzzle-info">
+        {#if mode === 'daily'}
+          <div class="date-navigator" style="display: flex; align-items: center; justify-content: center; gap: 12px; margin-bottom: 12px; font-weight: 700; color: #f8fafc; font-size: 1rem; background: rgba(30, 41, 59, 0.4); padding: 8px 16px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.05); width: fit-content; margin-left: auto; margin-right: auto; user-select: none;">
+            <button onclick={goToPreviousDay} class="date-nav-btn">◀</button>
+            <span style="min-width: 170px; text-align: center;">📅 {currentDailyDate.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}</span>
+            <button onclick={goToNextDay} disabled={currentDailyDate.toDateString() === new Date().toDateString()} class="date-nav-btn next-btn">▶</button>
+          </div>
+        {/if}
         <div class="badge-row">
           <span class="info-badge">ID: {(session.boardId || '').slice(0, 8)}</span>
           <span class="info-badge uppercase {(session.difficulty || 'Easy').toLowerCase()}">{session.difficulty || 'Easy'}</span>
@@ -747,7 +973,7 @@
           {/if}
         </div>
         <label class="variables-toggle-lbl" style="display: flex; align-items: center; gap: 8px; font-size: 0.9rem; font-weight: 600; color: #94a3b8; cursor: pointer; margin-top: 10px;">
-          <input type="checkbox" bind:checked={variablesMode} style="cursor: pointer;" />
+          <input type="checkbox" checked={variablesMode} onchange={toggleVariablesMode} style="cursor: pointer;" />
           🧮 Enable Variables Mode
         </label>
         
@@ -774,11 +1000,15 @@
       </div>
 
       <div class="board-wrapper">
-        <div class="diag-guide top-left" class:match={getDiag1Sum().sum === session.magicSum && getDiag1Sum().complete}>
-          {getDiag1Sum().sum}
+        <div class="diag-guide top-left" class:match={getDiag1SumDetails().match}>
+          {#each getDiag1SumDetails().parts as part}
+            <span class="sum-part-{part.type}">{part.text}</span>
+          {/each}
         </div>
-        <div class="diag-guide top-right" class:match={getDiag2Sum().sum === session.magicSum && getDiag2Sum().complete}>
-          {getDiag2Sum().sum}
+        <div class="diag-guide top-right" class:match={getDiag2SumDetails().match}>
+          {#each getDiag2SumDetails().parts as part}
+            <span class="sum-part-{part.type}">{part.text}</span>
+          {/each}
         </div>
 
         <div class="grid-layout">
@@ -795,24 +1025,28 @@
                   <span class="cell-main-text">
                     {cell.isClue ? cell.val : getCellVariableLabel(rIdx, cIdx, cell.val)}
                   </span>
-                  {#if variablesMode && cell.userVar}
+                  {#if variablesMode && cell.userFormula && getCellVariableLabel(rIdx, cIdx, cell.val) !== cell.userFormula}
                     <span class="cell-sub-text">
-                      {cell.userVar}{cell.userOffset !== 0 ? (cell.userOffset > 0 ? '+' + cell.userOffset : cell.userOffset) : ''}
+                      {cell.userFormula}
                     </span>
                   {/if}
                 </button>
               {/each}
               
-              <div class="sum-guide row-guide" class:match={getRowSum(rIdx).sum === session!.magicSum && getRowSum(rIdx).complete}>
-                {getRowSum(rIdx).sum}
+              <div class="sum-guide row-guide" class:match={getRowSumDetails(rIdx).match}>
+                {#each getRowSumDetails(rIdx).parts as part}
+                  <span class="sum-part-{part.type}">{part.text}</span>
+                {/each}
               </div>
             </div>
           {/each}
 
           <div class="grid-row col-sums-row">
             {#each [0, 1, 2, 3, 4] as cIdx}
-              <div class="sum-guide col-guide" class:match={getColSum(cIdx).sum === session!.magicSum && getColSum(cIdx).complete}>
-                {getColSum(cIdx).sum}
+              <div class="sum-guide col-guide" class:match={getColSumDetails(cIdx).match}>
+                {#each getColSumDetails(cIdx).parts as part}
+                  <span class="sum-part-{part.type}">{part.text}</span>
+                {/each}
               </div>
             {/each}
           </div>
@@ -821,54 +1055,47 @@
 
       <!-- Virtual Number Pad -->
       {#if selectedCell && session && session.status === 'typing'}
-        <div class="virtual-keyboard">
-          {#each [1, 2, 3, 4, 5, 6, 7, 8, 9] as digit}
-            <button class="key-btn" onclick={() => handleKey(String(digit))}>{digit}</button>
-          {/each}
-          <button class="key-btn clear-btn" onclick={backspace}>✕</button>
+        <div class="virtual-keyboard" style="display: flex; flex-direction: column; gap: 8px;">
+          <div class="keyboard-row" style="display: flex; gap: 6px; justify-content: center; width: 100%;">
+            {#each [1, 2, 3, 4, 5, 6, 7, 8, 9] as digit}
+              <button class="key-btn" style="flex: 1; min-width: 0;" onclick={() => handleKey(String(digit))}>{digit}</button>
+            {/each}
+            <button class="key-btn clear-btn" style="flex: 1; min-width: 0;" onclick={backspace}>✕</button>
+          </div>
+          {#if variablesMode}
+            <div class="keyboard-row" style="display: flex; gap: 6px; justify-content: center; width: 100%;">
+              {#each ['x', 'y', 'z', '+', '-'] as formulaChar}
+                <button 
+                  class="key-btn formula-key-btn" 
+                  style="flex: 1; min-width: 0; background: rgba(59, 130, 246, 0.15); border-color: rgba(59, 130, 246, 0.25); color: #93c5fd;" 
+                  onclick={() => handleKey(formulaChar)}
+                >
+                  {formulaChar}
+                </button>
+              {/each}
+            </div>
+          {/if}
         </div>
       {/if}
 
       <!-- Variable Assignment Panel -->
       {#if selectedCell && session && session.status === 'typing' && variablesMode && !session.grid[selectedCell.r][selectedCell.c].isClue}
-        <div class="variable-assign-panel" style="display: flex; flex-direction: column; gap: 8px; background: #1e293b; border: 1px solid #334155; padding: 12px; border-radius: 8px; margin-top: 10px; margin-bottom: 15px;">
-          <div style="font-size: 0.85rem; font-weight: 600; color: #94a3b8; text-align: center;">🧮 Assign Variable to Cell ({selectedCell.r+1}, {selectedCell.c+1})</div>
-          <div class="var-btn-row" style="display: flex; gap: 6px; justify-content: center;">
-            {#each ['x', 'y', 'z'] as vName}
-              <button 
-                class="var-assign-btn" 
-                class:active={session.grid[selectedCell!.r][selectedCell!.c].userVar === vName}
-                style="flex: 1; padding: 8px; font-weight: 700; background: {session.grid[selectedCell!.r][selectedCell!.c].userVar === vName ? '#2563eb' : '#0f172a'}; border: 1px solid #334155; color: #f1f5f9; border-radius: 6px; cursor: pointer;"
-                onclick={() => assignCellVariable(vName as 'x'|'y'|'z')}
-              >
-                Assign {vName}
-              </button>
-            {/each}
-            {#if session.grid[selectedCell.r][selectedCell.c].userVar}
-              <button 
-                class="var-assign-btn clear-var-btn" 
-                style="flex: 1; padding: 8px; font-weight: 700; background: #ef4444; border: 1px solid #ef4444; color: white; border-radius: 6px; cursor: pointer;"
-                onclick={clearCellVariable}
-              >
-                Remove
-              </button>
-            {/if}
-          </div>
+        <div class="variable-assign-panel" style="display: flex; flex-direction: column; gap: 8px; background: rgba(30, 41, 59, 0.45); border: 1px solid rgba(255, 255, 255, 0.06); padding: 16px; border-radius: 16px; margin-top: 10px; margin-bottom: 15px;">
+          <div style="font-size: 0.9rem; font-weight: 600; color: #94a3b8; text-align: center;">🧮 Formula for Cell ({selectedCell.r+1}, {selectedCell.c+1})</div>
           
-          {#if session.grid[selectedCell.r][selectedCell.c].userVar}
-            <div style="font-size: 0.8rem; font-weight: 600; color: #64748b; text-align: center; margin-top: 4px;">Adjust Offset for {session.grid[selectedCell.r][selectedCell.c].userVar}:</div>
-            <div class="offset-btn-row" style="display: flex; gap: 4px; justify-content: center; flex-wrap: wrap;">
-              {#each [-8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8] as offsetVal}
-                <button 
-                  class="offset-btn"
-                  class:active={session.grid[selectedCell!.r][selectedCell!.c].userOffset === offsetVal}
-                  style="padding: 6px 10px; font-size: 0.8rem; font-weight: 700; background: {session.grid[selectedCell!.r][selectedCell!.c].userOffset === offsetVal ? '#10b981' : '#0f172a'}; border: 1px solid #334155; color: #f1f5f9; border-radius: 4px; cursor: pointer;"
-                  onclick={() => assignCellOffset(offsetVal)}
-                >
-                  {offsetVal >= 0 ? '+' : ''}{offsetVal}
-                </button>
-              {/each}
-            </div>
+          <input 
+            type="text" 
+            placeholder="e.g. x - y + 3" 
+            bind:value={formulaInput} 
+            oninput={() => validateAndApplyFormula(formulaInput)} 
+            style="background: rgba(15, 23, 42, 0.6); color: #f8fafc; border: 1px solid rgba(255, 255, 255, 0.08); padding: 10px 14px; border-radius: 10px; font-weight: 600; font-size: 1rem; outline: none; width: 100%; box-sizing: border-box; transition: all 0.2s;"
+            class="formula-input"
+          />
+          
+          {#if formulaError}
+            <div style="font-size: 0.8rem; font-weight: 500; color: #ef4444; margin-top: 2px;">⚠️ {formulaError}</div>
+          {:else if formulaStatus}
+            <div style="font-size: 0.8rem; font-weight: 500; color: #10b981; margin-top: 2px;">✅ {formulaStatus}</div>
           {/if}
         </div>
       {/if}
@@ -912,6 +1139,23 @@
           difficulty={session.difficulty}
         />
       {/if}
+
+
+    {:else if isLoadingBoard}
+      <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 60px 20px; color: #94a3b8; gap: 12px;">
+        <div style="font-size: 2.2rem;">⏳</div>
+        <div style="font-weight: 600; font-size: 1.1rem;">Loading Board...</div>
+      </div>
+    {:else if boardLoadError}
+      <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 40px 20px; background: rgba(30, 41, 59, 0.45); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 16px; margin: 30px auto; max-width: 450px; gap: 16px; text-align: center;">
+        <div style="font-size: 1rem; font-weight: 600; color: #fca5a5;">⚠️ {boardLoadError}</div>
+        <button 
+          onclick={() => startGame(mode)} 
+          style="padding: 10px 24px; background: #2563eb; color: white; border: none; border-radius: 8px; font-size: 0.95rem; font-weight: 700; cursor: pointer; transition: all 0.2s;"
+        >
+          🔄 Retry Loading Board
+        </button>
+      </div>
     {/if}
 
     {#if showHelp}
@@ -920,11 +1164,61 @@
     {#if showStats}
       <StatsModal onclick={() => showStats = false} on:close={() => showStats = false} />
     {/if}
+
+    {#if toastMessage}
+      <div class="toast-notification">
+        {toastMessage}
+      </div>
+    {/if}
   </div>
 {/if}
 
 <style>
   @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&display=swap');
+
+  .toast-notification {
+    position: fixed;
+    top: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #0f172a;
+    color: #f8fafc;
+    border: 1.5px solid #38bdf8;
+    padding: 12px 24px;
+    border-radius: 12px;
+    box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.5);
+    z-index: 10000;
+    font-weight: 600;
+    font-size: 0.95rem;
+    text-align: center;
+    max-width: 90vw;
+    width: 320px;
+    box-sizing: border-box;
+    font-family: 'Outfit', sans-serif;
+  }
+
+  .date-nav-btn {
+    background: none;
+    border: none;
+    color: #60a5fa;
+    cursor: pointer;
+    font-size: 1.1rem;
+    font-weight: bold;
+    padding: 4px 8px;
+    transition: opacity 0.15s;
+  }
+
+  .date-nav-btn:hover:not(:disabled) {
+    opacity: 0.7;
+  }
+
+  .date-nav-btn:disabled {
+    color: #475569;
+    cursor: not-allowed;
+  }
+
+
+
 
   /*
     ---------------------------------------------------------------------------
@@ -1321,5 +1615,18 @@
   .key-btn.clear-btn:hover {
     background: rgba(239, 68, 68, 0.45);
     border-color: rgba(239, 68, 68, 0.6);
+  }
+
+  .sum-part-digit {
+    color: #94a3b8;
+  }
+  
+  .sum-part-var {
+    color: #60a5fa;
+    font-weight: 800;
+  }
+  
+  .sum-part-op {
+    color: #64748b;
   }
 </style>

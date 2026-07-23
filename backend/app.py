@@ -3,22 +3,47 @@ import os
 import random
 import time
 from datetime import datetime
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from typing import List, Optional
+from collections import defaultdict
 from ortools.sat.python import cp_model
 
 app = FastAPI(title="Summetry Game API", description="Secure Backend API for Summetry Puzzle Verification and Diagnostics")
 
-# Enable CORS for local cross-origin requests
+# Configure CORS origins based on environment variable (secure defaults)
+allowed_origins = os.environ.get("FRONTEND_URL", "*").split(",")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Custom IP-based Rate Limiting Middleware (60 requests per minute)
+RATE_LIMIT_WINDOW = 60  # seconds
+RATE_LIMIT_MAX_REQUESTS = 60
+request_counts = defaultdict(list)
+
+@app.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.time()
+    
+    # Clean up requests older than the time window
+    request_counts[client_ip] = [t for t in request_counts[client_ip] if now - t < RATE_LIMIT_WINDOW]
+    
+    if len(request_counts[client_ip]) >= RATE_LIMIT_MAX_REQUESTS:
+        return JSONResponse(
+            status_code=429,
+            content={"detail": "Too many requests. Please try again later."}
+        )
+        
+    request_counts[client_ip].append(now)
+    return await call_next(request)
 
 N = 5
 
@@ -54,6 +79,8 @@ class CheckRequest(BaseModel):
 
 class SolveRequest(BaseModel):
     puzzle: List[List[Optional[int]]]
+
+
 
 # ==========================================
 # Human Cognitive Rating Heuristics
@@ -199,6 +226,29 @@ def get_daily_board():
         "variables": get_variables_for_board(board["puzzle"], board["solution"])
     }
 
+@app.get("/api/board/date/{year}/{month}/{day}")
+def get_board_by_date(year: int, month: int, day: int):
+    if not boards:
+        raise HTTPException(status_code=500, detail="Daily boards database is empty or missing")
+    try:
+        dt = datetime(year, month, day)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format")
+    
+    if dt.date() > datetime.now().date():
+        raise HTTPException(status_code=400, detail="Cannot play future daily games")
+        
+    day_of_year = dt.timetuple().tm_yday
+    board = boards[day_of_year % len(boards)]
+    return {
+        "board_id": board["board_id"],
+        "difficulty": board["difficulty"],
+        "puzzle": board["puzzle"],
+        "variables": get_variables_for_board(board["puzzle"], board["solution"]),
+        "date": dt.strftime("%Y-%m-%d"),
+        "day_of_year": day_of_year
+    }
+
 @app.get("/api/board/random")
 def get_random_board():
     if not boards:
@@ -308,3 +358,5 @@ def run_solver(req: SolveRequest):
         "elapsed_ms": round(elapsed_ms, 2),
         "human_difficulty": human_diff
     }
+
+

@@ -206,5 +206,21 @@
       "text": "This puzzle was tricky because there wasn\u2019t an obvious row or column to start with. I first looked for the strongest clue and noticed that the first row already had 7, 7, 3, and 1, so only one value was missing. That helped me estimate the common target sum. After finding that missing value, I used the same sum to solve the connected columns and gradually filled the remaining cells. Once a few key numbers were fixed, the rest of the board became much easier to complete.",
       "rating": "Hard"
     }
+  ],
+  "test-feedback-board-id": [
+    {
+      "author": "Antigravity Test Suite",
+      "timestamp": "2026-07-23 16:57",
+      "text": "This is a playtest comment.",
+      "rating": "Just Right"
+    }
+  ],
+  "test-board-curl": [
+    {
+      "author": "Antigravity Live Curl",
+      "timestamp": "2026-07-23 16:58",
+      "text": "This Svelte feedback works!",
+      "rating": "Just Right"
+    }
   ]
 }

@@ -3,6 +3,53 @@ import streamlit as st
 import json
 import random
 from datetime import datetime
+import re
+
+def evaluate_formula(formula_str, var_values):
+    # Strip whitespace
+    clean = re.sub(r'\s+', '', formula_str).lower()
+    
+    # Validate characters strictly
+    if not re.match(r'^[xyz0-9+\-]+$', clean):
+        return {"valid": False, "reason": "Only x, y, z, numbers, +, and - are allowed."}
+        
+    # Check variables
+    vars_in_formula = []
+    if 'x' in clean: vars_in_formula.append('x')
+    if 'y' in clean: vars_in_formula.append('y')
+    if 'z' in clean: vars_in_formula.append('z')
+    
+    has_unresolved = False
+    substituted = clean
+    for v in vars_in_formula:
+        val = var_values.get(v)
+        if val is None:
+            has_unresolved = True
+        else:
+            substituted = substituted.replace(v, str(val))
+            
+    # Validate syntax using dummy value '1'
+    dummy_sub = clean.replace('x', '1').replace('y', '1').replace('z', '1')
+    try:
+        if not re.match(r'^[0-9+\-]+$', dummy_sub):
+            return {"valid": False, "reason": "Invalid characters."}
+        test_val = eval(dummy_sub, {"__builtins__": None}, {})
+        is_valid_syntax = isinstance(test_val, (int, float))
+    except Exception:
+        is_valid_syntax = False
+        
+    if not is_valid_syntax:
+        return {"valid": False, "reason": "Invalid mathematical expression syntax."}
+        
+    if has_unresolved:
+        return {"valid": True, "resolved": False, "value": None}
+        
+    try:
+        resolved_val = eval(substituted, {"__builtins__": None}, {})
+        return {"valid": True, "resolved": True, "value": int(resolved_val)}
+    except Exception:
+        return {"valid": False, "reason": "Error evaluating expression."}
+
 
 st.set_page_config(page_title="Summetry", layout="centered")
 
@@ -708,21 +755,28 @@ with st.sidebar:
                 
                 new_val = None if sel_val == "?" else int(sel_val)
                 if new_val != current_val:
-                    # Validate bounds for all linked cells
+                    # Validate bounds for all formulas
                     invalid = False
                     if new_val is not None:
-                        for (ri, ci), info in st.session_state.user_vars.items():
-                            if info["name"] == vName:
-                                linked_val = new_val + info["offset"]
-                                if not (1 <= linked_val <= 9):
-                                    st.sidebar.error(f"⚠️ Invalid bounds!")
+                        temp_vars = {**st.session_state.var_values, vName: new_val}
+                        for (ri, ci), formula in st.session_state.user_vars.items():
+                            res = evaluate_formula(formula, temp_vars)
+                            if res["valid"] and res["resolved"] and res["value"] is not None:
+                                val = res["value"]
+                                if not (1 <= val <= 9):
+                                    st.sidebar.error(f"⚠️ Setting {vName.upper()} forces cell ({ri+1}, {ci+1}) [{formula}] to {val}, out of bounds [1-9]!")
                                     invalid = True
                                     break
+                    
                     if not invalid:
                         st.session_state.var_values[vName] = new_val
-                        for (ri, ci), info in st.session_state.user_vars.items():
-                            if info["name"] == vName:
-                                cell_values[ri][ci] = new_val + info["offset"] if new_val is not None else None
+                        # Recalculate all formulas
+                        for (ri, ci), formula in st.session_state.user_vars.items():
+                            res = evaluate_formula(formula, st.session_state.var_values)
+                            if res["valid"] and res["resolved"] and res["value"] is not None:
+                                cell_values[ri][ci] = res["value"]
+                            else:
+                                cell_values[ri][ci] = None
                         st.rerun()
 
     st.subheader("Filter by Difficulty")
@@ -851,18 +905,12 @@ for r in range(size):
                 val = cell_values[r][c]
                 is_var = st.session_state.get("variables_mode", False) and (r, c) in st.session_state.user_vars
                 if is_var:
-                    var_info = st.session_state.user_vars[(r, c)]
-                    v_name = var_info["name"]
-                    offset = var_info["offset"]
-                    v_val = st.session_state.var_values.get(v_name)
-                    if v_val is not None:
-                        resolved = v_val + offset
-                        sign = "+" if offset >= 0 else "-"
-                        formula = f"{v_name}" if offset == 0 else f"{v_name}{sign}{abs(offset)}"
-                        label = f"{resolved} ({formula})"
+                    formula = st.session_state.user_vars[(r, c)]
+                    res = evaluate_formula(formula, st.session_state.var_values)
+                    if res["valid"] and res["resolved"] and res["value"] is not None:
+                        label = f"{res['value']} ({formula})"
                     else:
-                        sign = "+" if offset >= 0 else "-"
-                        label = f"{v_name}" if offset == 0 else f"{v_name}{sign}{abs(offset)}"
+                        label = formula
                 else:
                     label = str(val) if val is not None else "·"
                 
@@ -918,79 +966,39 @@ if sel is not None:
         st.markdown("---")
         st.markdown(f"**🧮 Variable Configurator for Cell ({r+1}, {c+1})**")
         
-        # Row 1: Assign variable buttons
-        vc1, vc2, vc3, vc4 = st.columns(4)
-        current_var = var_info["name"] if var_info else None
+        current_formula = st.session_state.user_vars.get((r, c), "")
+        formula_input = st.text_input(
+            "Enter Formula (e.g. x - y + 3):", 
+            value=current_formula, 
+            key=f"formula_input_{r}_{c}",
+            placeholder="e.g. x - y + 3"
+        ).strip()
         
-        with vc1:
-            if st.button("Assign x", type="primary" if current_var == "x" else "secondary", key="assign_x_btn"):
-                st.session_state.user_vars[(r, c)] = {"name": "x", "offset": 0}
-                if st.session_state.var_values["x"] is not None:
-                    cell_values[r][c] = st.session_state.var_values["x"]
-                else:
-                    cell_values[r][c] = None
-                st.rerun()
-        with vc2:
-            if st.button("Assign y", type="primary" if current_var == "y" else "secondary", key="assign_y_btn"):
-                st.session_state.user_vars[(r, c)] = {"name": "y", "offset": 0}
-                if st.session_state.var_values["y"] is not None:
-                    cell_values[r][c] = st.session_state.var_values["y"]
-                else:
-                    cell_values[r][c] = None
-                st.rerun()
-        with vc3:
-            if st.button("Assign z", type="primary" if current_var == "z" else "secondary", key="assign_z_btn"):
-                st.session_state.user_vars[(r, c)] = {"name": "z", "offset": 0}
-                if st.session_state.var_values["z"] is not None:
-                    cell_values[r][c] = st.session_state.var_values["z"]
-                else:
-                    cell_values[r][c] = None
-                st.rerun()
-        with vc4:
-            if var_info:
-                if st.button("Remove Variable", type="primary", key="remove_var_btn"):
+        if formula_input != current_formula:
+            if formula_input == "":
+                if (r, c) in st.session_state.user_vars:
                     del st.session_state.user_vars[(r, c)]
-                    cell_values[r][c] = None
+                cell_values[r][c] = None
+                st.rerun()
+            else:
+                res = evaluate_formula(formula_input, st.session_state.var_values)
+                if not res["valid"]:
+                    st.error(f"⚠️ {res['reason']}")
+                else:
+                    st.session_state.user_vars[(r, c)] = formula_input
+                    if res["resolved"] and res["value"] is not None:
+                        val = res["value"]
+                        if not (1 <= val <= 9):
+                            st.error(f"⚠️ Formula '{formula_input}' resolves to {val}, out of bounds [1-9]!")
+                            cell_values[r][c] = None
+                        else:
+                            cell_values[r][c] = val
+                    else:
+                        cell_values[r][c] = None
                     st.rerun()
-                    
-        # Row 2: Adjust Offset
-        if var_info:
-            st.markdown(f"Adjust Offset for **{current_var}**:")
-            current_offset = var_info["offset"]
-            
-            # Row A: Negative Offsets (-8 to -1)
-            offsets_row1 = [-8, -7, -6, -5, -4, -3, -2, -1]
-            offset_cols1 = st.columns(len(offsets_row1))
-            for idx, off in enumerate(offsets_row1):
-                with offset_cols1[idx]:
-                    lbl = str(off)
-                    if st.button(lbl, key=f"off{off}", type="primary" if current_offset == off else "secondary"):
-                        st.session_state.user_vars[(r, c)]["offset"] = off
-                        if st.session_state.var_values[current_var] is not None:
-                            cell_values[r][c] = st.session_state.var_values[current_var] + off
-                        else:
-                            cell_values[r][c] = None
-                        st.rerun()
-            
-            # Row B: Non-Negative Offsets (0 to +8)
-            offsets_row2 = [0, 1, 2, 3, 4, 5, 6, 7, 8]
-            offset_cols2 = st.columns(len(offsets_row2))
-            for idx, off in enumerate(offsets_row2):
-                with offset_cols2[idx]:
-                    lbl = f"+{off}" if off >= 0 else str(off)
-                    if st.button(lbl, key=f"off{off}", type="primary" if current_offset == off else "secondary"):
-                        st.session_state.user_vars[(r, c)]["offset"] = off
-                        if st.session_state.var_values[current_var] is not None:
-                            cell_values[r][c] = st.session_state.var_values[current_var] + off
-                        else:
-                            cell_values[r][c] = None
-                        st.rerun()
 
     if var_info:
-        offset = var_info["offset"]
-        sign = "+" if offset >= 0 else "-"
-        lbl_formula = f"{var_info['name']}" if offset == 0 else f"{var_info['name']}{sign}{abs(offset)}"
-        st.markdown(f"**Variable Cell ({r+1}, {c+1}) [{lbl_formula}] →** pick value:")
+        st.markdown(f"**Variable Cell ({r+1}, {c+1}) [{var_info}] →** pick a number to overwrite:")
     else:
         st.markdown(f"**Cell ({r+1}, {c+1}) →** pick a number or clear:")
 
@@ -998,41 +1006,16 @@ if sel is not None:
     for i, digit in enumerate(range(1, 10)):
         with pad_cols[i]:
             if st.button(str(digit), key=f"pad{digit}"):
-                if var_info:
-                    var_name = var_info["name"]
-                    base_val = digit - offset
-                    
-                    # Validate all cells linked to this variable stay within [1, 9]
-                    invalid = False
-                    for (ri, ci), info in st.session_state.user_vars.items():
-                        if info["name"] == var_name:
-                            linked_val = base_val + info["offset"]
-                            if not (1 <= linked_val <= 9):
-                                st.toast(f"⚠️ Invalid: Setting {var_name}={base_val} forces cell ({ri+1}, {ci+1}) to {linked_val}, out of bounds [1-9]!")
-                                invalid = True
-                                break
-                                
-                    if not invalid:
-                        st.session_state.var_values[var_name] = base_val
-                        for (ri, ci), info in st.session_state.user_vars.items():
-                            if info["name"] == var_name:
-                                cell_values[ri][ci] = base_val + info["offset"]
-                        st.session_state.selected = None
-                        st.rerun()
-                else:
-                    cell_values[r][c] = digit
-                    st.session_state.selected = None
-                    st.rerun()
+                if (r, c) in st.session_state.user_vars:
+                    del st.session_state.user_vars[(r, c)]
+                cell_values[r][c] = digit
+                st.session_state.selected = None
+                st.rerun()
     with pad_cols[9]:
         if st.button("✕", key="pad_clear"):
-            if var_info:
-                var_name = var_info["name"]
-                st.session_state.var_values[var_name] = None
-                for (ri, ci), info in st.session_state.user_vars.items():
-                    if info["name"] == var_name:
-                        cell_values[ri][ci] = None
-            else:
-                cell_values[r][c] = None
+            if (r, c) in st.session_state.user_vars:
+                del st.session_state.user_vars[(r, c)]
+            cell_values[r][c] = None
             st.session_state.selected = None
             st.rerun()
 
