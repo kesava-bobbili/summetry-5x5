@@ -1,0 +1,7 @@
+streamlit
+ortools
+pandas
+gspread
+google-auth
+fastapi
+uvicorn
