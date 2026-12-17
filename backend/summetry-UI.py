@@ -254,6 +254,8 @@ def init_board(board):
     st.session_state.id_error    = ""
     st.session_state.user_vars   = {}
     st.session_state.var_values  = {"x": None, "y": None, "z": None}
+    if "num" in board:
+        st.session_state._pending_board_label = f"Board {board['num']} ({board['difficulty']})"
 
 if "puzzle" not in st.session_state:
     init_board(random.choice(boards))
@@ -317,6 +319,7 @@ st.markdown("""
 /* Premium Sum Guides */
 .sum-live { font-size:12px; font-weight: 500; color:#64748b; }
 .sum-done { font-size:13px; font-weight:800; color:#10b981; text-shadow: 0 0 10px rgba(16, 185, 129, 0.3); }
+.sum-wrong { font-size:13px; font-weight:800; color:#f87171; }
 
 /* Badge and Meta layout */
 .board-id-box {
@@ -697,13 +700,13 @@ def render_custom_solver(standalone=False):
             # Display difficulty parameters if available
             diff_color = "#065f46" if human_diff == "EASY" else "#78350f"
             st.markdown(
-                f"🧩 **Complexity (Human Rating):** <span style='background:{diff_color}; color:white; border-radius:4px; padding:2px 8px; font-size:12px; font-weight:700;'>{human_diff}</span>",
+                f"🧩 <strong>Complexity (Human Rating):</strong> <span style='background:{diff_color}; color:white; border-radius:4px; padding:2px 8px; font-size:12px; font-weight:700;'>{human_diff}</span>",
                 unsafe_allow_html=True
             )
             
             st.markdown(
                 f"<div style='font-size:12px; color:#94a3b8; background:#1e293b; padding:8px 12px; border-radius:6px; margin-top:8px; margin-bottom:12px; line-height:1.5;'>"
-                f"🧠 **Solver Statistics:**<br>"
+                f"🧠 <strong>Solver Statistics:</strong><br>"
                 f"• Variables Evaluated: <b>{num_variables}</b> (25 grid cells + magic sum)<br>"
                 f"• Constraints Enforced: <b>{num_constraints}</b> magic sum equations<br>"
                 f"• Search Branches: <b>{branches}</b><br>"
@@ -812,6 +815,10 @@ with st.sidebar:
         else:
             current_index = 0
 
+        pending_label = st.session_state.pop("_pending_board_label", None)
+        if pending_label and pending_label in board_labels:
+            st.session_state.board_select_dropdown = pending_label
+
         st.selectbox(
             "Choose board from list:",
             board_labels,
@@ -875,12 +882,12 @@ st.markdown(
 diff_color = "#065f46" if human_diff == "EASY" else "#78350f"
 st.markdown(
     f"<div style='font-size:12px; color:#64748b; margin-bottom:12px; line-height: 1.4;'>"
-    f"🧩 **Complexity (Human Rating):** <span style='background:{diff_color}; color:white; border-radius:4px; padding:2px 6px; font-weight:700;'>{human_diff}</span> (Score: {cognitive_score:.1f})<br>"
-    f"⚡ **Verification:** CP-SAT solver verified 12 sum equations for 25 cell variables in &lt;1 ms."
+    f"🧩 <strong>Complexity (Human Rating):</strong> <span style='background:{diff_color}; color:white; border-radius:4px; padding:2px 6px; font-weight:700;'>{human_diff}</span> (Score: {cognitive_score:.1f})<br>"
+    f"⚡ <strong>Verification:</strong> CP-SAT solver verified 12 sum equations for 25 cell variables in &lt;1 ms."
     f"</div>",
     unsafe_allow_html=True,
 )
-st.caption("Every row, column, and diagonal must sum to the same number.")
+st.caption("Fill empty squares with digits 1–9 (repeats allowed) so every row, column, and both diagonals add up to the same number. Click any · cell to pick a digit.")
 st.markdown("---")
 
 # ============================
@@ -892,6 +899,8 @@ st.markdown(
     f"<div id='summetry-state' data-selected-row='{selected_row}' data-selected-col='{selected_col}' style='display:none'></div>",
     unsafe_allow_html=True
 )
+
+target_sum = sum(solution[0])
 
 for r in range(size):
     cols = st.columns([1, 1, 1, 1, 1, 0.15, 1.4])
@@ -923,7 +932,7 @@ for r in range(size):
     with cols[6]:
         total, done = row_sums[r]
         txt = str(total) if done else "?"
-        cls = "sum-done" if done else "sum-live"
+        cls = ("sum-done" if total == target_sum else "sum-wrong") if done else "sum-live"
         st.markdown(
             f"<div style='display:flex;align-items:center;min-height:52px'>"
             f"<span class='{cls}'>{txt}</span></div>",
@@ -936,15 +945,15 @@ for c in range(size):
     with ccols[c]:
         total, done = col_sums[c]
         txt = str(total) if done else "?"
-        cls = "sum-done" if done else "sum-live"
+        cls = ("sum-done" if total == target_sum else "sum-wrong") if done else "sum-live"
         st.markdown(f"<div class='{cls}' style='text-align:center;padding:4px 0'>{txt}</div>",
                     unsafe_allow_html=True)
 
 # Diagonal sums
 d1, d1done = diag_sums[0]
 d2, d2done = diag_sums[1]
-d1c = "#22c55e" if d1done else "#f59e0b"
-d2c = "#22c55e" if d2done else "#f59e0b"
+d1c = ("#22c55e" if d1 == target_sum else "#f87171") if d1done else "#f59e0b"
+d2c = ("#22c55e" if d2 == target_sum else "#f87171") if d2done else "#f59e0b"
 st.markdown(
     f"<div style='margin-top:10px;font-size:13px'>"
     f"<span style='color:{d1c};font-weight:{'700' if d1done else '400'}'>↘ {d1 if d1done else '?'}</span>"
